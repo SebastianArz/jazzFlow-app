@@ -14,6 +14,9 @@
 //      (sonst oeffnet der Link wie bisher den Browser). Nur DIESER Pfad.
 //  5. Teilen-Ziel: JazzFlow erscheint im Teilen-Menue fuer HTML-Dateien
 //     (iReal-Pro-Export) -> Change Game. Plugin + MainActivity aus native/android/.
+//  6. Code-Optimierung (Play-Warnung "Verschleierung 0 %"): R8 im Release an.
+//     Capacitor-Bruecke + Plugins bleiben per Keep-Regeln unangetastet.
+//     Die Mapping-Datei steckt automatisch im AAB (Absturzberichte lesbar).
 // ============================================================================
 import fs from 'node:fs';
 import path from 'node:path';
@@ -101,3 +104,39 @@ for (const f of ['ShareTargetPlugin.java', 'MainActivity.java']) {
 }
 console.log('Teilen-Ziel: ShareTargetPlugin + MainActivity kopiert');
 console.log('AndroidManifest angepasst (Mikrofon, AdMob ' + (process.env.ADMOB_APP_ID_ANDROID ? 'eigene ID' : 'Test-ID') + ', jazzflow://auth + import, App-Link, ohne exakte Wecker)');
+
+// 6. R8 (Verkleinern + Verschleiern) fuer den Release-Build
+const GRADLE = 'android/app/build.gradle';
+let gradle = fs.readFileSync(GRADLE, 'utf8');
+if (!gradle.includes('minifyEnabled true')) {
+  const re = /minifyEnabled false\s*\n(\s*)proguardFiles getDefaultProguardFile\('proguard-android(?:-optimize)?\.txt'\), 'proguard-rules\.pro'/;
+  if (!re.test(gradle)) throw new Error('build.gradle: release-Block (minifyEnabled false) nicht gefunden');
+  gradle = gradle.replace(re, (m, ind) => `minifyEnabled true\n${ind}proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'`);
+  fs.writeFileSync(GRADLE, gradle);
+}
+if (!gradle.includes('minifyEnabled true')) throw new Error('Patch fehlgeschlagen: minifyEnabled true');
+
+const RULES = 'android/app/proguard-rules.pro';
+let rules = fs.existsSync(RULES) ? fs.readFileSync(RULES, 'utf8') : '';
+if (!rules.includes('JazzFlow-R8')) {
+  rules += `
+# ---- JazzFlow-R8 (patch-android.mjs) ----
+# Zeilennummern fuer lesbare Absturzberichte behalten
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
+-renamesourcefileattribute SourceFile
+# Capacitor-Bruecke (Web <-> nativ, per Reflection/JavascriptInterface)
+-keep class com.getcapacitor.** { *; }
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+# Alle Plugins (Capacitor-Kern, Community, eigenes ShareTargetPlugin)
+-keep @com.getcapacitor.annotation.CapacitorPlugin public class * { *; }
+-keep public class * extends com.getcapacitor.Plugin { *; }
+-keep class com.capacitorjs.plugins.** { *; }
+-keep class com.getcapacitor.community.** { *; }
+-keep class com.sebastianarz.jazzflow.** { *; }
+# Cordova-Kompatibilitaet von Capacitor
+-keep class org.apache.cordova.** { *; }
+-dontwarn org.apache.cordova.**
+`;
+  fs.writeFileSync(RULES, rules);
+}
+console.log('R8: Release-Build verkleinert + verschleiert (Keep-Regeln fuer Capacitor/Plugins)');
